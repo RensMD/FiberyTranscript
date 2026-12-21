@@ -100,8 +100,9 @@ Deletes `dist/` and `build/output/` before rebuilding.
 | Save recordings | On | Keep WAV/OGG files after transcription |
 | Recordings folder | `~/AppData/.../recordings` | Where audio files are saved |
 | Audio-supported transcript cleanup | Off | Use Gemini with the audio file to improve the AssemblyAI transcript |
-| Gemini Interview Model | `gemini-3.1-pro-preview` | Model used for interview summaries |
-| Gemini Meeting Model | `gemini-3-flash-preview` | Model used for meeting summaries |
+| Gemini Main Model | `gemini-4-neon` | Model used for all summaries and problem extraction |
+| Gemini Fallback Model | `gemini-4-carbon` | Used when the main model is overloaded or unavailable |
+| Gemini Cleanup Model | `gemini-4-carbon` | Model used for audio-supported transcript cleanup |
 
 ---
 

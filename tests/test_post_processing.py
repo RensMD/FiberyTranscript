@@ -50,6 +50,7 @@ def _fake_assemblyai(calls: dict):
                 utterances=[],
                 text="ok",
                 language_code="en",
+                speech_model_used="assemblyai-stt-3-7",
             )
 
     return types.SimpleNamespace(
@@ -126,9 +127,10 @@ def test_transcribe_uses_precompressed_audio_when_post_processing_is_off():
         assert calls["upload_path"] == str(ogg_path)
         assert calls["config"]["multichannel"] is True
         assert calls["config"]["speaker_labels"] is True
-        assert calls["config"]["speech_models"] == ["universal-3-5-pro", "universal-2"]
+        assert calls["config"]["speech_models"] == ["assemblyai-stt-3-7", "universal-2"]
         assert calls["config"]["language_detection"] is True
         assert result["audio_path"] == str(ogg_path)
+        assert result["speech_model_used"] == "assemblyai-stt-3-7"
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

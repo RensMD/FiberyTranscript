@@ -238,7 +238,7 @@ def _build_config_kwargs(
 ) -> dict:
     config_kwargs = {
         "speaker_labels": True,
-        "speech_models": ["universal-3-5-pro", "universal-2"],
+        "speech_models": ["assemblyai-stt-3-7", "universal-2"],
         "language_detection": True,
     }
     if multichannel:
@@ -256,9 +256,12 @@ def _build_config_kwargs(
 
 def _resolve_speech_model_used(transcript, config_kwargs: dict) -> str:
     """Return the best available model identifier for logs/debugging."""
-    resolved = getattr(transcript, "speech_model", "") or ""
-    if resolved:
-        return resolved
+    # speech_model_used names the model that actually ran (e.g. when the
+    # primary in speech_models fell back); speech_model is the legacy field.
+    for attr in ("speech_model_used", "speech_model"):
+        resolved = getattr(transcript, attr, "") or ""
+        if resolved:
+            return str(resolved)
 
     requested = list(config_kwargs.get("speech_models") or [])
     if len(requested) == 1:

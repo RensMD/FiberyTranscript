@@ -21,8 +21,12 @@ from config.constants import (
 
 logger = logging.getLogger(__name__)
 
-_SUMMARY_REQUEST_TIMEOUT_MS = 300_000
-_CLEANUP_REQUEST_TIMEOUT_MS = 300_000
+# Gemini 4 at high thinking is slow on long transcripts; quality beats speed here.
+_SUMMARY_REQUEST_TIMEOUT_MS = 600_000
+_CLEANUP_REQUEST_TIMEOUT_MS = 600_000
+# Highest level accepted by both gemini-4-neon and gemini-4-carbon. Temperature
+# is left at the model default, as Google advises for its reasoning models.
+_THINKING_LEVEL = "high"
 _FILE_DELETE_TIMEOUT_MS = 10_000
 # Applied per chunk, and chunks are capped at 80 speaker blocks (often ~400 words),
 # so this floor must stay well below a typical chunk or the guard never runs.
@@ -155,7 +159,7 @@ def _call_gemini_with_retry(client, system_prompt: str, user_message: str, model
                     contents=user_message,
                     config=types.GenerateContentConfig(
                         system_instruction=system_prompt,
-                        temperature=0.3,
+                        thinking_config=types.ThinkingConfig(thinking_level=_THINKING_LEVEL),
                     ),
                 )
                 summary = response.text
@@ -322,7 +326,7 @@ def extract_problems(
                     contents=user_message,
                     config=types.GenerateContentConfig(
                         system_instruction=system_prompt,
-                        temperature=0.2,
+                        thinking_config=types.ThinkingConfig(thinking_level=_THINKING_LEVEL),
                         response_mime_type="application/json",
                         response_schema=PROBLEM_EXTRACTION_SCHEMA,
                     ),
@@ -584,7 +588,7 @@ def _cleanup_transcript_chunk(
                     contents=contents,
                     config=types.GenerateContentConfig(
                         system_instruction=system_prompt,
-                        temperature=0.2,
+                        thinking_config=types.ThinkingConfig(thinking_level=_THINKING_LEVEL),
                     ),
                 )
                 cleaned = (response.text or "").strip()

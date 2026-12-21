@@ -9,6 +9,11 @@ class _FakeGenerateContentConfig:
         self.kwargs = kwargs
 
 
+class _FakeThinkingConfig:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+
 class _FakeModels:
     def __init__(self, responses, calls):
         self._responses = list(responses)
@@ -85,6 +90,7 @@ def _install_fake_google(monkeypatch, responses):
     genai_module.Client = _FakeClient
     genai_module.types = types_module
     types_module.GenerateContentConfig = _FakeGenerateContentConfig
+    types_module.ThinkingConfig = _FakeThinkingConfig
 
     exceptions_module.DeadlineExceeded = DeadlineExceeded
     exceptions_module.GatewayTimeout = GatewayTimeout
@@ -107,6 +113,38 @@ def _install_fake_google(monkeypatch, responses):
         Client=_FakeClient,
         DeadlineExceeded=DeadlineExceeded,
     )
+
+
+def test_all_gemini_calls_use_high_thinking_and_default_temperature(monkeypatch):
+    common = {"api_key": "test-key", "transcript": "Speaker A: hello"}
+    calls = [
+        ("summary", lambda: gemini_client.summarize_transcript(
+            **common, notes="", is_interview=False,
+            model="gemini-main", model_fallback="gemini-fallback",
+        )),
+        ('{"problems": []}', lambda: gemini_client.extract_problems(
+            **common, notes="",
+            model="gemini-main", model_fallback="gemini-fallback",
+        )),
+        ("cleaned transcript", lambda: gemini_client.cleanup_transcript(
+            **common, model="gemini-cleanup", model_fallback="gemini-fallback",
+        )),
+    ]
+
+    configs = []
+    for response, run in calls:
+        fake_google = _install_fake_google(monkeypatch, [response])
+        run()
+        configs.extend(
+            call["config"].kwargs
+            for client in fake_google.Client.instances
+            for call in client.calls
+        )
+
+    assert len(configs) == 3
+    for config in configs:
+        assert config["thinking_config"].kwargs == {"thinking_level": "high"}
+        assert "temperature" not in config
 
 
 def test_retryable_classifier_matches_deadline_message():

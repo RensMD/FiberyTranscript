@@ -17,7 +17,7 @@ static-ffmpeg>=2.7
 assemblyai>=0.30
 
 # AI / Summarization
-google-genai>=1.0
+google-genai>=1.51
 
 # HTTP
 requests>=2.31

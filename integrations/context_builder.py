@@ -90,7 +90,7 @@ def build_keyterms_prompt(context: EntityContext) -> KeytermsPromptBuildResult:
     The automatic prompt stays intentionally small and high-confidence:
     participants first, then operators, then organizations. Terms are
     whitespace-normalized, deduplicated case-insensitively, filtered to the
-    shared Universal-3 Pro / Universal-2 envelope, and capped by total words.
+    shared AssemblyAI-STT-3.7 / Universal-2 envelope, and capped by total words.
     """
     if not context:
         return KeytermsPromptBuildResult()

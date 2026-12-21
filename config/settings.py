@@ -10,8 +10,18 @@ from pathlib import Path
 # default alone never reaches existing installs.
 _RETIRED_MODEL_IDS = {
     "gemini-3.1-flash-lite-preview": "gemini-3.1-flash-lite",
+    "gemini-4-argon": "gemini-4-carbon",
 }
 _MODEL_FIELDS = ("gemini_model", "gemini_model_fallback", "gemini_model_cleanup")
+
+# Former defaults, per field, mapped to the current default. A saved value that
+# equals an old default was never chosen by the user, so it follows the upgrade;
+# any other saved value is a deliberate choice and is kept.
+_SUPERSEDED_DEFAULTS = {
+    "gemini_model": {"gemini-3.1-pro-preview": "gemini-4-neon"},
+    "gemini_model_fallback": {"gemini-3-flash-preview": "gemini-4-carbon"},
+    "gemini_model_cleanup": {"gemini-3.1-flash-lite": "gemini-4-carbon"},
+}
 
 
 @dataclass
@@ -43,9 +53,9 @@ class Settings:
     audio_storage: str = "local"  # "local" or "fibery"
 
     # AI models
-    gemini_model: str = "gemini-3.1-pro-preview"
-    gemini_model_fallback: str = "gemini-3-flash-preview"
-    gemini_model_cleanup: str = "gemini-3.1-flash-lite"
+    gemini_model: str = "gemini-4-neon"
+    gemini_model_fallback: str = "gemini-4-carbon"
+    gemini_model_cleanup: str = "gemini-4-carbon"
 
     # Summarization
     company_context: str = ""
@@ -68,6 +78,9 @@ class Settings:
                 for key in _MODEL_FIELDS:
                     if filtered.get(key) in _RETIRED_MODEL_IDS:
                         filtered[key] = _RETIRED_MODEL_IDS[filtered[key]]
+                    superseded = _SUPERSEDED_DEFAULTS.get(key, {})
+                    if filtered.get(key) in superseded:
+                        filtered[key] = superseded[filtered[key]]
                 return cls(**filtered)
             except (json.JSONDecodeError, TypeError, AttributeError):
                 return cls()

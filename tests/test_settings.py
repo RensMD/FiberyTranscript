@@ -23,7 +23,9 @@ class TestSettingsDefaults:
         assert s.save_recordings is False
         assert s.audio_storage == "local"
         assert s.display_name == ""
-        assert s.gemini_model_cleanup == "gemini-3.1-flash-lite"
+        assert s.gemini_model == "gemini-4-neon"
+        assert s.gemini_model_fallback == "gemini-4-carbon"
+        assert s.gemini_model_cleanup == "gemini-4-carbon"
 
     def test_custom_values(self):
         s = Settings(display_name="Alice", theme="light", save_recordings=False)
@@ -52,17 +54,46 @@ class TestSettingsLoad:
         assert s.post_noise_suppression is False
         assert s.post_agc is False
         assert s.post_normalize is False
-        assert s.gemini_model_cleanup == "gemini-3.1-flash-lite"
+        assert s.gemini_model_cleanup == "gemini-4-carbon"
 
     def test_load_replaces_retired_model_ids(self, tmp_path):
         path = tmp_path / "settings.json"
         path.write_text(json.dumps({
             "gemini_model_cleanup": "gemini-3.1-flash-lite-preview",
+            "gemini_model_fallback": "gemini-4-argon",
             "gemini_model": "custom-model",
         }))
         s = Settings.load(path)
-        assert s.gemini_model_cleanup == "gemini-3.1-flash-lite"
+        # Retired preview -> gemini-3.1-flash-lite, an old default -> current default.
+        assert s.gemini_model_cleanup == "gemini-4-carbon"
+        assert s.gemini_model_fallback == "gemini-4-carbon"
         assert s.gemini_model == "custom-model"
+
+    def test_load_upgrades_superseded_defaults(self, tmp_path):
+        path = tmp_path / "settings.json"
+        path.write_text(json.dumps({
+            "gemini_model": "gemini-3.1-pro-preview",
+            "gemini_model_fallback": "gemini-3-flash-preview",
+            "gemini_model_cleanup": "gemini-3.1-flash-lite",
+        }))
+        s = Settings.load(path)
+        assert s.gemini_model == "gemini-4-neon"
+        assert s.gemini_model_fallback == "gemini-4-carbon"
+        assert s.gemini_model_cleanup == "gemini-4-carbon"
+
+    def test_load_keeps_deliberate_model_choices(self, tmp_path):
+        # An old default saved in a field it was never the default for is a
+        # user choice, as is any other custom ID.
+        path = tmp_path / "settings.json"
+        path.write_text(json.dumps({
+            "gemini_model": "gemini-3.1-flash-lite",
+            "gemini_model_fallback": "gemini-3.1-pro-preview",
+            "gemini_model_cleanup": "gemini-helium",
+        }))
+        s = Settings.load(path)
+        assert s.gemini_model == "gemini-3.1-flash-lite"
+        assert s.gemini_model_fallback == "gemini-3.1-pro-preview"
+        assert s.gemini_model_cleanup == "gemini-helium"
 
     def test_load_ignores_unknown_fields(self, tmp_path):
         """Unknown keys in JSON should not cause errors."""
