@@ -5,6 +5,15 @@ import os
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
+# Model IDs the provider has shut down, mapped to their replacements. Saved
+# settings keep whatever was the default when they were written, so changing the
+# default alone never reaches existing installs.
+_RETIRED_MODEL_IDS = {
+    "gemini-3.1-flash-lite-preview": "gemini-3.1-flash-lite",
+}
+_MODEL_FIELDS = ("gemini_model", "gemini_model_fallback", "gemini_model_cleanup")
+
+
 @dataclass
 class Settings:
     # Audio preferences
@@ -36,7 +45,7 @@ class Settings:
     # AI models
     gemini_model: str = "gemini-3.1-pro-preview"
     gemini_model_fallback: str = "gemini-3-flash-preview"
-    gemini_model_cleanup: str = "gemini-3.1-flash-lite-preview"
+    gemini_model_cleanup: str = "gemini-3.1-flash-lite"
 
     # Summarization
     company_context: str = ""
@@ -56,6 +65,9 @@ class Settings:
                     data = json.load(f)
                 known_fields = cls.__dataclass_fields__
                 filtered = {k: v for k, v in data.items() if k in known_fields}
+                for key in _MODEL_FIELDS:
+                    if filtered.get(key) in _RETIRED_MODEL_IDS:
+                        filtered[key] = _RETIRED_MODEL_IDS[filtered[key]]
                 return cls(**filtered)
             except (json.JSONDecodeError, TypeError, AttributeError):
                 return cls()

@@ -24,7 +24,9 @@ logger = logging.getLogger(__name__)
 _SUMMARY_REQUEST_TIMEOUT_MS = 300_000
 _CLEANUP_REQUEST_TIMEOUT_MS = 300_000
 _FILE_DELETE_TIMEOUT_MS = 10_000
-_CLEANUP_LENGTH_GUARD_MIN_WORDS = 600
+# Applied per chunk, and chunks are capped at 80 speaker blocks (often ~400 words),
+# so this floor must stay well below a typical chunk or the guard never runs.
+_CLEANUP_LENGTH_GUARD_MIN_WORDS = 50
 _CLEANUP_LENGTH_GUARD_MIN_WORD_RATIO = 0.4
 _CLEANUP_LENGTH_GUARD_MIN_CHAR_RATIO = 0.45
 _CLEANUP_MAX_CHARS_PER_REQUEST = 18_000
@@ -443,12 +445,11 @@ def _schedule_gemini_file_delete(api_key: str, file_ref) -> None:
 def _cleanup_output_is_suspiciously_short(source: str, cleaned: str) -> bool:
     """Return True when cleanup output looks more like a summary than a transcript."""
     source_words = re.findall(r"\b[\w']+\b", source or "")
+    cleaned_words = re.findall(r"\b[\w']+\b", cleaned or "")
+    if source_words and not cleaned_words:
+        return True  # an empty response would silently drop this part of the transcript
     if len(source_words) < _CLEANUP_LENGTH_GUARD_MIN_WORDS:
         return False
-
-    cleaned_words = re.findall(r"\b[\w']+\b", cleaned or "")
-    if not cleaned_words:
-        return True
 
     source_chars = len(re.sub(r"\s+", "", source or ""))
     if source_chars == 0:
@@ -570,6 +571,7 @@ def _cleanup_transcript_chunk(
     max_retries = 2
 
     for attempt in range(max_retries):
+        saw_retryable_error = False
         for current_model in models_to_try:
             try:
                 mode = "audio-assisted" if audio_ref else "text-only"
@@ -600,12 +602,15 @@ def _cleanup_transcript_chunk(
 
             except Exception as exc:
                 if _is_retryable_gemini_error(exc):
+                    saw_retryable_error = True
                     logger.warning("Falling back from %s for cleanup: %s", current_model, exc)
                     continue
 
                 logger.error("Transcript cleanup failed with %s: %s", current_model, exc)
                 raise
 
+        if not saw_retryable_error:
+            break  # every model answered but over-compressed; waiting will not help
         if attempt < max_retries - 1:
             sleep_time = 5 * (attempt + 1)
             logger.warning("All cleanup models unavailable. Retrying in %d seconds...", sleep_time)

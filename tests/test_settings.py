@@ -20,10 +20,10 @@ class TestSettingsDefaults:
         assert s.post_noise_suppression is False
         assert s.post_agc is False
         assert s.post_normalize is False
-        assert s.save_recordings is True
+        assert s.save_recordings is False
         assert s.audio_storage == "local"
         assert s.display_name == ""
-        assert s.gemini_model_cleanup == "gemini-3.1-flash-lite-preview"
+        assert s.gemini_model_cleanup == "gemini-3.1-flash-lite"
 
     def test_custom_values(self):
         s = Settings(display_name="Alice", theme="light", save_recordings=False)
@@ -45,14 +45,24 @@ class TestSettingsLoad:
         assert s.display_name == "Bob"
         assert s.theme == "light"
         # Other fields keep defaults
-        assert s.save_recordings is True
+        assert s.save_recordings is False
         assert s.audio_transcript_cleanup_enabled is False
         assert s.post_processing is False
         assert s.echo_cancellation is False
         assert s.post_noise_suppression is False
         assert s.post_agc is False
         assert s.post_normalize is False
-        assert s.gemini_model_cleanup == "gemini-3.1-flash-lite-preview"
+        assert s.gemini_model_cleanup == "gemini-3.1-flash-lite"
+
+    def test_load_replaces_retired_model_ids(self, tmp_path):
+        path = tmp_path / "settings.json"
+        path.write_text(json.dumps({
+            "gemini_model_cleanup": "gemini-3.1-flash-lite-preview",
+            "gemini_model": "custom-model",
+        }))
+        s = Settings.load(path)
+        assert s.gemini_model_cleanup == "gemini-3.1-flash-lite"
+        assert s.gemini_model == "custom-model"
 
     def test_load_ignores_unknown_fields(self, tmp_path):
         """Unknown keys in JSON should not cause errors."""

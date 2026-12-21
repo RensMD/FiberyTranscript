@@ -88,6 +88,7 @@ except Exception as e:
 
 # Exclude config/secrets.py from the bundle — keys come from keyring/env
 excludes = [
+    'config.secrets',  # dev-only API keys; keystore.py imports it lazily, so analysis would bundle it
     'tkinter',
     'test',
     'tests',

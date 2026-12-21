@@ -126,7 +126,7 @@ def test_transcribe_uses_precompressed_audio_when_post_processing_is_off():
         assert calls["upload_path"] == str(ogg_path)
         assert calls["config"]["multichannel"] is True
         assert calls["config"]["speaker_labels"] is True
-        assert calls["config"]["speech_models"] == ["universal-3-pro", "universal-2"]
+        assert calls["config"]["speech_models"] == ["universal-3-5-pro", "universal-2"]
         assert calls["config"]["language_detection"] is True
         assert result["audio_path"] == str(ogg_path)
     finally:
@@ -582,3 +582,62 @@ def test_echo_dedupe_never_suppresses_long_mic_utterances():
     result = batch._suppress_echo_duplicates(utterances)
 
     assert len(result) == 2
+
+
+def test_is_fragmented_flags_word_by_word_utterances_only():
+    def utts(text, n):
+        return [{"text": text} for _ in range(n)]
+
+    assert batch._is_fragmented(utts("yes", 150))
+    assert not batch._is_fragmented(utts("this is a normal sentence from a speaker", 150))
+    assert not batch._is_fragmented(utts("yes", 20))  # too few to judge
+
+
+def test_fragmented_multichannel_result_is_retranscribed_in_mono():
+    root = _make_test_root("test_post_processing_fragmented_multichannel")
+    try:
+        wav_path = root / "meeting.wav"
+        ogg_path = root / "meeting.ogg"
+        mono_path = root / "meeting_mono.wav"
+        for path in (wav_path, ogg_path, mono_path):
+            path.write_bytes(b"x")
+        configs = []
+        fragmented = [types.SimpleNamespace(speaker="A", text="word", start=i, end=i + 1)
+                      for i in range(200)]
+        whole = [types.SimpleNamespace(speaker="A", text="a full sentence of normal speech",
+                                       start=0, end=5000)]
+
+        class _Transcriber:
+            def upload_file(self, path):
+                return f"upload://{Path(path).name}"
+
+            def transcribe(self, upload_url, config):
+                configs.append(config.kwargs)
+                utterances = fragmented if config.kwargs.get("multichannel") else whole
+                return types.SimpleNamespace(status="completed", utterances=utterances,
+                                             text="ok", language_code="en")
+
+        fake_aai = types.SimpleNamespace(
+            settings=types.SimpleNamespace(api_key=None),
+            TranscriptStatus=types.SimpleNamespace(error="error"),
+            TranscriptionConfig=lambda **kwargs: types.SimpleNamespace(kwargs=kwargs),
+            Transcriber=_Transcriber,
+        )
+        fake_soundfile = types.SimpleNamespace(info=lambda _path: types.SimpleNamespace(channels=2))
+
+        with patch.dict(sys.modules, {"assemblyai": fake_aai, "soundfile": fake_soundfile}, clear=False):
+            with patch.object(batch, "_downmix_to_mono_wav", return_value=str(mono_path)), \
+                 patch.object(batch, "_compress_audio", side_effect=lambda p: p):
+                result = batch.transcribe_with_diarization(
+                    api_key="test-key",
+                    audio_path=str(wav_path),
+                    compressed_path=str(ogg_path),
+                    post_process=False,
+                    recording_mode="mic_and_speakers",
+                )
+
+        assert [c.get("multichannel", False) for c in configs] == [True, False]
+        assert len(result["utterances"]) == 1
+        assert result["effective_recording_mode"] == "mic_only"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

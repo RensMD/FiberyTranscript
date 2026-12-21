@@ -363,11 +363,22 @@ def test_cleanup_output_is_suspiciously_short_only_for_long_major_reductions():
     long_source = " ".join(["word"] * 700)
     deduped = " ".join(["word"] * 320)
     summarized = " ".join(["word"] * 180)
-    short_source = " ".join(["word"] * 60)
+    short_source = " ".join(["word"] * 30)
 
     assert not gemini_client._cleanup_output_is_suspiciously_short(long_source, deduped)
     assert gemini_client._cleanup_output_is_suspiciously_short(long_source, summarized)
     assert not gemini_client._cleanup_output_is_suspiciously_short(short_source, "short summary")
+
+
+def test_cleanup_guard_covers_typical_chunk_sizes():
+    # Chunks are capped at 80 speaker blocks, about 400 words / 2,700 chars.
+    chunk = " ".join(["word"] * 450)
+    shrunk = " ".join(["word"] * 45)  # ~2,700 -> ~270 chars, as seen in production
+
+    assert gemini_client._cleanup_output_is_suspiciously_short(chunk, shrunk)
+    assert gemini_client._cleanup_output_is_suspiciously_short(chunk, "")
+    assert gemini_client._cleanup_output_is_suspiciously_short("hello there", "")
+    assert not gemini_client._cleanup_output_is_suspiciously_short("", "")
 
 
 def test_cleanup_transcript_uses_raw_when_all_models_overcompress(monkeypatch):

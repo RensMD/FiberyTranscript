@@ -574,12 +574,7 @@ class FiberyClient:
         if not entity.uuid:
             self.get_entity_uuid(entity)
 
-        transcript_field = f"{entity.space}/Transcript"
-        secrets = self._get_document_secrets(entity, [transcript_field])
-        secret = secrets.get(transcript_field)
-        if not secret:
-            logger.warning("No document secret for Transcript field, skipping")
-            return
+        secret = self._require_document_secret(entity, "Transcript")
 
         if append:
             transcript = self._append_content(secret, transcript)
@@ -596,12 +591,7 @@ class FiberyClient:
         if not entity.uuid:
             self.get_entity_uuid(entity)
 
-        summary_field = f"{entity.space}/AI Summary"
-        secrets = self._get_document_secrets(entity, [summary_field])
-        secret = secrets.get(summary_field)
-        if not secret:
-            logger.warning("No document secret for AI Summary field, skipping")
-            return
+        secret = self._require_document_secret(entity, "AI Summary")
 
         if append:
             ai_summary = self._append_content(secret, ai_summary)
@@ -609,18 +599,37 @@ class FiberyClient:
         self._update_document(secret, self._text_to_html(ai_summary))
         logger.info("Updated AI Summary field (secret=%s…, append=%s)", secret[:8], append)
 
+    def _require_document_secret(self, entity: FiberyEntity, field: str) -> str:
+        """Return the document secret for a rich-text field, or raise.
+
+        Raising (instead of skipping) keeps the UI from reporting a write that
+        never happened.
+        """
+        field_name = f"{entity.space}/{field}"
+        secret = self._get_document_secrets(entity, [field_name]).get(field_name)
+        if not secret:
+            raise RuntimeError(
+                f"Could not write to Fibery: this meeting has no '{field}' document "
+                f"field ({field_name})."
+            )
+        return secret
+
     def _append_content(self, secret: str, new_text: str) -> str:
         """Read existing document content and append new text with a separator.
 
-        Returns the combined text, or just new_text if the document is empty.
+        Returns the combined text, or just new_text if the document is empty or
+        does not exist yet (HTTP 404). Any other read failure is raised: replacing
+        the document with only the new text would delete what was there.
         """
         try:
             existing = self._get_document_content(secret)
-            if existing and existing.strip():
-                logger.info("Appending to existing content (%d chars)", len(existing))
-                return f"{existing.strip()}\n\n---\n\n{new_text}"
-        except Exception as e:
-            logger.warning("Could not read existing content for append, replacing: %s", e)
+        except requests.HTTPError as e:
+            if getattr(e.response, "status_code", None) != 404:
+                raise
+            existing = ""
+        if existing and existing.strip():
+            logger.info("Appending to existing content (%d chars)", len(existing))
+            return f"{existing.strip()}\n\n---\n\n{new_text}"
         return new_text
 
     # --- Document helpers ---

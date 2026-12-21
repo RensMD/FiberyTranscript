@@ -238,7 +238,7 @@ def _build_config_kwargs(
 ) -> dict:
     config_kwargs = {
         "speaker_labels": True,
-        "speech_models": ["universal-3-pro", "universal-2"],
+        "speech_models": ["universal-3-5-pro", "universal-2"],
         "language_detection": True,
     }
     if multichannel:
@@ -322,6 +322,22 @@ def _extract_utterances(transcript, *, channel: Optional[int] = None) -> list[di
             entry["channel"] = effective_channel
         utterances.append(entry)
     return utterances
+
+
+# A multichannel transcript whose utterances average fewer words than this is
+# treated as fragmented. Mic bleed (the mic picking up the speakers) puts the same
+# speech on both channels, words interleave by time, and every channel switch starts
+# a new utterance: 10,904 utterances for a one-hour meeting vs 120 in mono.
+_FRAGMENTED_MAX_AVG_WORDS = 3.0
+_FRAGMENTED_MIN_UTTERANCES = 100
+
+
+def _is_fragmented(utterances: list[dict]) -> bool:
+    """True when utterances look like word-by-word channel interleaving."""
+    if len(utterances) < _FRAGMENTED_MIN_UTTERANCES:
+        return False
+    words = sum(len((u.get("text") or "").split()) for u in utterances)
+    return words / len(utterances) < _FRAGMENTED_MAX_AVG_WORDS
 
 
 def _build_echo_mode_speaker_hints(speaker_hints: Optional[dict]) -> Optional[dict]:
@@ -630,11 +646,39 @@ def transcribe_with_diarization(
         "Transcribing...",
     )
 
+    utterances = _extract_utterances(transcript)
+    if is_multichannel and _is_fragmented(utterances):
+        logger.warning(
+            "Multichannel transcript is fragmented (%d utterances, %d words); "
+            "re-transcribing as mono",
+            len(utterances),
+            sum(len((u.get("text") or "").split()) for u in utterances),
+        )
+        if on_progress:
+            on_progress("Stereo result was fragmented, retrying in mono...")
+        audio_path = _downmix_to_mono_wav(audio_path)
+        upload_path = _prepare_upload_path(audio_path, None, on_progress)
+        config_kwargs = _build_config_kwargs(
+            keyterms_prompt=keyterms_prompt,
+            speaker_hints=speaker_hints,
+            multichannel=False,
+        )
+        transcript = _upload_and_transcribe(
+            aai,
+            transcriber,
+            upload_path,
+            config_kwargs,
+            on_progress,
+            "Transcribing (mono)...",
+        )
+        utterances = _extract_utterances(transcript)
+        effective_recording_mode = "mic_only"
+
     if on_progress:
         on_progress("Processing complete!")
 
     return {
-        "utterances": _extract_utterances(transcript),
+        "utterances": utterances,
         "full_text": transcript.text or "",
         "language": getattr(transcript, "language_code", "unknown"),
         "speech_model_used": _resolve_speech_model_used(transcript, config_kwargs),

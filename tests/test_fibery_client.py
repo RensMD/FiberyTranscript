@@ -405,3 +405,67 @@ class TestFiberyClientFileAttachment:
             )
         finally:
             client.close()
+
+
+def _write_client(existing=None, read_error=None, secret="sec-123"):
+    client = FiberyClient(api_token="token", instance_url="https://example.fibery.io")
+    client._get_document_secrets = MagicMock(
+        side_effect=lambda entity, fields: {fields[0]: secret} if secret else {}
+    )
+    client._get_document_content = MagicMock(side_effect=read_error, return_value=existing)
+    client._update_document = MagicMock()
+    return client
+
+
+def _entity():
+    return FiberyEntity(space="Meetings", database="Meeting", entity_name="m",
+                        internal_id="1", uuid="u-1")
+
+
+def _http_error(status):
+    import requests
+
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(f"{status} Error", response=response)
+
+
+def test_transcript_write_raises_when_field_is_missing():
+    import pytest
+
+    client = _write_client(secret=None)
+    with pytest.raises(RuntimeError, match="no 'Transcript' document field"):
+        client.update_transcript_only(_entity(), "hello")
+    client._update_document.assert_not_called()
+
+
+def test_summary_write_raises_when_field_is_missing():
+    import pytest
+
+    client = _write_client(secret=None)
+    with pytest.raises(RuntimeError, match="no 'AI Summary' document field"):
+        client.update_summary_only(_entity(), "summary")
+    client._update_document.assert_not_called()
+
+
+def test_append_does_not_overwrite_when_existing_content_cannot_be_read():
+    import pytest
+
+    client = _write_client(read_error=_http_error(500))
+    with pytest.raises(Exception):
+        client.update_transcript_only(_entity(), "new text", append=True)
+    client._update_document.assert_not_called()
+
+
+def test_append_treats_missing_document_as_empty():
+    client = _write_client(read_error=_http_error(404))
+    client.update_transcript_only(_entity(), "new text", append=True)
+    client._update_document.assert_called_once()
+    assert "new text" in client._update_document.call_args.args[1]
+
+
+def test_append_keeps_existing_content():
+    client = _write_client(existing="old text")
+    client.update_transcript_only(_entity(), "new text", append=True)
+    html = client._update_document.call_args.args[1]
+    assert "old text" in html and "new text" in html

@@ -76,8 +76,65 @@ class TranscriptionOptions:
     recording_mode: str = "mic_only"
 
 
+def _gemini_error_message(e: Exception) -> Optional[str]:
+    """Readable text for a google-genai API error, or None for other exceptions.
+
+    str() of these errors is the raw response dict, which the substring checks in
+    _friendly_error misread ("generateContent" contains "rate"), so use the HTTP
+    code and Google's own message instead.
+    """
+    code = getattr(e, "code", None)
+    if not (type(e).__module__.startswith("google.genai") and isinstance(code, int)):
+        return None
+    if code >= 500:
+        return "Gemini temporarily unavailable. Try again later."
+    detail = str(getattr(e, "message", None) or getattr(e, "status", None) or "").strip()
+    if len(detail) > 200:
+        detail = detail[:150] + "..."
+    return f"Gemini ({code}): {detail}" if detail else f"Gemini request failed ({code})."
+
+
+# Hosts whose HTTP errors reach _friendly_error, mapped to the name shown to the user.
+_SERVICE_HOSTS = (
+    ("fibery.io", "Fibery"),
+    ("assemblyai.com", "AssemblyAI"),
+    ("googleapis.com", "Gemini"),
+)
+
+
+def _http_error_message(e: Exception) -> Optional[str]:
+    """Readable text for an HTTP error that carries a response (requests, httpx).
+
+    Names the service from the response URL, so a Fibery 500 is not reported as a
+    Gemini outage (the generic substring checks below cannot tell them apart).
+    Returns None for exceptions without an HTTP status.
+    """
+    response = getattr(e, "response", None)
+    status = getattr(response, "status_code", None)
+    if not isinstance(status, int):
+        return None
+    url = str(getattr(response, "url", "") or "").lower()
+    service = next((label for host, label in _SERVICE_HOSTS if host in url), None)
+    who = service or "The server"
+    if status >= 500:
+        return f"{service + ' server' if service else 'Server'} error (HTTP {status}). Try again later."
+    if status == 401:
+        return f"{who} rejected the API key (HTTP 401). Check your API keys in Settings."
+    if status == 403:
+        return f"{who} denied access (HTTP 403). Check your API key permissions."
+    if status == 404 and service == "Fibery":
+        return "Meeting not found in Fibery. It may have been deleted."
+    if status == 429:
+        return f"{service or 'Server'} rate limit exceeded (HTTP 429). Try again later."
+    msg = str(e)
+    return f"{msg[:150]}..." if len(msg) > 200 else msg
+
+
 def _friendly_error(e: Exception) -> str:
     """Convert common exceptions to user-friendly messages."""
+    specific = _gemini_error_message(e) or _http_error_message(e)
+    if specific:
+        return specific
     msg = str(e)
     name = type(e).__name__
     if "ConnectionError" in name or "ConnectionRefused" in msg:
@@ -88,10 +145,10 @@ def _friendly_error(e: Exception) -> str:
         return "Authentication failed. Check your API keys in Settings."
     if "403" in msg or "Forbidden" in msg:
         return "Access denied. Check your API key permissions."
-    if "429" in msg or "rate" in msg.lower():
+    if "429" in msg or "rate limit" in msg.lower() or "too many requests" in msg.lower():
         return "Rate limit exceeded. Try again later."
     if "500" in msg or "502" in msg or "503" in msg:
-        return "Gemini temporarily unavailable. Try again later."
+        return "The server is temporarily unavailable. Try again later."
     if "not found" in msg.lower() or "Entity not found" in msg:
         return "Meeting not found in Fibery. It may have been deleted."
     if len(msg) > 200:
