@@ -18,7 +18,8 @@ pip install -r requirements.txt
 ## Running (dev)
 
 ```bash
-.venv\Scripts\python.exe main.py
+.venv\Scripts\python.exe main.py   # Windows
+.venv/bin/python main.py           # macOS / Linux
 ```
 
 On first launch, the app shows a setup screen to enter API keys. These are stored in the system keyring (Windows Credential Locker / macOS Keychain / Linux Secret Service) — never in plain text on disk.
@@ -54,16 +55,13 @@ Output: `dist/FiberyTranscript-Setup.exe`
 
 ### macOS
 
-```bash
-python build/build.py
-```
+No Mac needed: GitHub Actions builds it. Go to **Actions > macOS > Run workflow**, then download `FiberyTranscript-<version>-macOS.dmg` from the run's **Artifacts**. Set the `FIBERY_INSTANCE_URL` repository secret first (optionally `FIBERY_COMPANY_CONTEXT`), see [.github/workflows/macos.yml](.github/workflows/macos.yml). The workflow also runs the tests on macOS and a `--self-test` of the built app.
 
-Output: `dist/FiberyTranscript.dmg`
+On a Mac, `python build/build.py --no-bump` produces the same DMG in `dist/`.
 
-- Drag-to-Applications install
-- First launch: right-click → Open (Gatekeeper blocks unsigned apps on double-click; only needed once)
-- Microphone permission dialog appears automatically on first recording
-- System audio capture requires [BlackHole](https://existential.audio/blackhole/) to be installed separately; the app works mic-only without it
+- Apple Silicon, macOS 15+; ad-hoc signed, not notarized
+- Install, first launch and system audio (BlackHole) setup: [MACOS.md](MACOS.md)
+- No tray icon on macOS; closing the window quits the app (with confirmation while recording)
 
 ---
 

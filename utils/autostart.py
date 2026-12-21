@@ -1,6 +1,7 @@
 """Register/unregister auto-start on boot for each platform."""
 
 import logging
+import plistlib
 import sys
 from pathlib import Path
 
@@ -72,30 +73,34 @@ def _remove_windows_autostart_values(winreg, key) -> None:
 def _autostart_macos(enabled: bool) -> bool:
     """macOS: use LaunchAgents plist."""
     plist_dir = Path.home() / "Library" / "LaunchAgents"
-    plist_path = plist_dir / f"com.fiberytranscript.app.plist"
+    plist_path = plist_dir / "com.fiberytranscript.app.plist"
 
     if enabled:
         plist_dir.mkdir(parents=True, exist_ok=True)
-        plist_content = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.fiberytranscript.app</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{sys.executable}</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-</dict>
-</plist>"""
-        plist_path.write_text(plist_content)
+        plist_path.write_bytes(plistlib.dumps({
+            "Label": "com.fiberytranscript.app",
+            "ProgramArguments": _macos_launch_command(),
+            "RunAtLoad": True,
+        }))
         return True
     else:
         if plist_path.exists():
             plist_path.unlink()
         return True
+
+
+def _macos_launch_command() -> list[str]:
+    """Start the .app through LaunchServices, like a Finder double-click.
+
+    Running the executable inside the bundle directly skips LaunchServices
+    (normal app activation, one instance per app). Falls back to the
+    executable outside a bundle (dev runs).
+    """
+    exe = Path(sys.executable)
+    for parent in exe.parents:
+        if parent.suffix == ".app":
+            return ["/usr/bin/open", str(parent)]
+    return [str(exe)]
 
 
 def _autostart_linux(enabled: bool) -> bool:

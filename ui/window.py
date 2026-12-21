@@ -1,6 +1,8 @@
 """pywebview window management."""
 
 import logging
+import sys
+
 import webview
 
 from config.constants import APP_WINDOW_TITLE
@@ -32,7 +34,9 @@ def create_window(api_bridge, title: str = APP_WINDOW_TITLE, confirm_close: bool
         js_api=api_bridge,
         width=500,
         height=800,
-        min_size=(400, 890),
+        # Smaller MacBooks have less than 890pt between the menu bar and the
+        # Dock. The main area scrolls, so allow a shorter window there.
+        min_size=(400, 700 if sys.platform == "darwin" else 890),
         text_select=True,
         confirm_close=confirm_close,
     )
@@ -160,9 +164,9 @@ def start_webview(debug: bool = False) -> None:
     from utils.platform_utils import get_data_dir
     storage_path = str(get_data_dir() / "webview_storage")
 
-    ico_path = _build_ico()
-    _cached_ico_path = ico_path
     if sys.platform == "win32":
+        ico_path = _build_ico()
+        _cached_ico_path = ico_path
         webview.start(
             func=_apply_win32_icon,
             args=(ico_path,),
@@ -171,8 +175,11 @@ def start_webview(debug: bool = False) -> None:
             storage_path=storage_path,
         )
     else:
+        # macOS takes its icon from the app bundle and GTK accepts the PNG.
+        # Do not regenerate icon.ico here: in a macOS build it lives inside the
+        # signed .app, and writing to it breaks the bundle's signature.
         webview.start(
-            icon=ico_path,
+            icon=str(get_resource_path("ui/static/icon.png")),
             debug=debug,
             private_mode=False,
             storage_path=storage_path,

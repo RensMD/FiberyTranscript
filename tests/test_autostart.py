@@ -57,3 +57,28 @@ def test_autostart_windows_disable_removes_all_known_value_names(monkeypatch):
 
     assert autostart._autostart_windows(False) is True
     assert fake_winreg._state["values"] == {}
+
+
+def test_autostart_macos_launches_app_bundle_via_open(monkeypatch, tmp_path):
+    import plistlib
+    from pathlib import Path
+
+    monkeypatch.setattr(autostart.Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(
+        autostart.sys,
+        "executable",
+        "/Applications/FiberyTranscript.app/Contents/MacOS/FiberyTranscript",
+    )
+
+    assert autostart._autostart_macos(True) is True
+
+    plist_path = tmp_path / "Library" / "LaunchAgents" / "com.fiberytranscript.app.plist"
+    data = plistlib.loads(plist_path.read_bytes())
+    assert data["RunAtLoad"] is True
+    assert data["ProgramArguments"] == [
+        "/usr/bin/open",
+        str(Path("/Applications/FiberyTranscript.app")),
+    ]
+
+    assert autostart._autostart_macos(False) is True
+    assert not plist_path.exists()

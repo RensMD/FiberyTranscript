@@ -6,6 +6,9 @@ sync code needed: minimize/restore/close/maximize all work natively.
 
 Left panel (main app):  fixed width, not resizable by the splitter.
 Right panel (Fibery):   fills all remaining space; window expands to fit.
+
+On macOS, Fibery opens in a separate pywebview window instead, and its URL is
+polled so "Select Current Meeting" works the same way.
 """
 
 import logging
@@ -62,6 +65,14 @@ class EntityPanel:
         self._original_min_width = None
         self._url_notify_lock = threading.Lock()
         self._url_notify_timer = None  # debounce timer for SourceChanged → JS
+        # macOS: Fibery opens in its own pywebview window (WebView2 docking is
+        # Windows-only). Its URL is polled to drive "Select Current Meeting".
+        self._mac_window = None
+        self._mac_lock = threading.Lock()
+        if sys.platform == "darwin" and main_window is not None:
+            # A leftover Fibery window would keep the app running after the
+            # main window closes, so close it together with the main window.
+            main_window.events.closed += self.close
 
     # ------------------------------------------------------------------
     # Public API
@@ -69,10 +80,14 @@ class EntityPanel:
 
     @property
     def is_open(self):
+        if sys.platform == "darwin":
+            return self._mac_window is not None
         return self._split is not None
 
     def get_current_url(self) -> str:
         """Return the current URL displayed in the entity panel WebView2."""
+        if sys.platform == "darwin":
+            return self._mac_current_url(self._mac_window)
         if self._panel_wv is None:
             return ""
         try:
@@ -93,8 +108,11 @@ class EntityPanel:
 
     def open(self, url: str):
         """Open (or navigate) the Fibery panel with the given URL."""
+        if sys.platform == "darwin":
+            self._open_mac_window(url)
+            return
         if sys.platform != "win32":
-            logger.warning("EntityPanel only supported on Windows")
+            logger.warning("EntityPanel only supported on Windows and macOS")
             return
 
         if self._split is not None:
@@ -113,9 +131,20 @@ class EntityPanel:
         if self._settings and self._settings.default_panel_page:
             url = self._settings.default_panel_page
         self.open(url)
+        if sys.platform == "darwin" and self._main is not None:
+            # Opened at startup: keep the app window in front of the new Fibery window.
+            self._main.show()
 
     def close(self):
         """Remove the Fibery panel and restore the original window size."""
+        if sys.platform == "darwin":
+            win, self._mac_window = self._mac_window, None
+            if win is not None:
+                try:
+                    win.destroy()
+                except Exception:
+                    logger.debug("Closing the Fibery window failed", exc_info=True)
+            return
         if sys.platform != "win32":
             return
         if self._split is None:
@@ -124,6 +153,80 @@ class EntityPanel:
         form = _get_winforms_form(self._main)
         from System import Func, Type
         form.Invoke(Func[Type](lambda: self._destroy_panel(form)))
+
+    # ------------------------------------------------------------------
+    # Internal - macOS separate Fibery window
+    # ------------------------------------------------------------------
+
+    _MAC_URL_POLL_S = 1.0
+
+    def _open_mac_window(self, url: str) -> None:
+        """Show Fibery in its own window next to the app window."""
+        import webview
+
+        with self._mac_lock:  # startup open and a link click can race
+            win = self._mac_window
+            if win is None:
+                win = webview.create_window("Fibery", url, **self._mac_window_geometry())
+                if win is not None:
+                    self._watch_mac_window(win)
+                return
+        win.load_url(url)
+        win.show()
+
+    def _watch_mac_window(self, win) -> None:
+        self._mac_window = win
+        stop = threading.Event()
+
+        def _on_closed():
+            stop.set()
+            if self._mac_window is win:
+                self._mac_window = None
+
+        win.events.closed += _on_closed
+        threading.Thread(
+            target=self._poll_mac_url,
+            args=(win, stop),
+            daemon=True,
+            name="fibery-window-url",
+        ).start()
+
+    def _mac_window_geometry(self) -> dict:
+        """Match the app window's height and sit to its right when that fits."""
+        geometry = {"width": _PANEL_DEFAULT_WIDTH, "height": 800}
+        if self._main is None:
+            return geometry
+        try:
+            import webview
+
+            geometry["height"] = self._main.height
+            x = self._main.x + self._main.width + 8
+            screens = webview.screens
+            if not screens or x + _PANEL_DEFAULT_WIDTH <= screens[0].width:
+                geometry.update(x=x, y=self._main.y)
+        except Exception:
+            logger.debug("Could not place the Fibery window", exc_info=True)
+        return geometry
+
+    @staticmethod
+    def _mac_current_url(win) -> str:
+        if win is None:
+            return ""
+        try:
+            url = win.get_current_url() or ""
+        except Exception:
+            logger.debug("Reading the Fibery window URL failed", exc_info=True)
+            return ""
+        return url if url.startswith("http") else ""
+
+    def _poll_mac_url(self, win, stop: threading.Event) -> None:
+        """Report URL changes (including in-app SPA navigation) to the main UI."""
+        last = ""
+        while not stop.wait(self._MAC_URL_POLL_S):
+            url = self._mac_current_url(win)
+            if url and url != last:
+                last = url
+                self._notify_url_change(url)
 
     # ------------------------------------------------------------------
     # Internal - UI thread helpers

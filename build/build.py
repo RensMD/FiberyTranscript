@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -85,7 +86,12 @@ def build_pyinstaller():
         "--workpath", str(BUILD_DIR / "output"),
         str(SPEC_FILE),
     ]
-    result = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
+    env = dict(os.environ)
+    if IS_MACOS:
+        # By default PyInstaller only warns when ad-hoc signing the .app fails,
+        # which would ship a bundle macOS reports as damaged.
+        env["PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR"] = "1"
+    result = subprocess.run(cmd, cwd=str(PROJECT_ROOT), env=env)
     if result.returncode != 0:
         print("ERROR: PyInstaller build failed")
         sys.exit(1)
@@ -173,44 +179,51 @@ def post_build_windows():
 
 
 def post_build_macos():
-    """macOS: generate .icns and create .dmg."""
-    icon_png = PROJECT_ROOT / "ui" / "static" / "icon.png"
-    icon_icns = PROJECT_ROOT / "ui" / "static" / "icon.icns"
+    """macOS: verify the ad-hoc signature and create a drag-to-Applications .dmg.
 
-    # Generate .icns if not exists
-    if not icon_icns.exists() and icon_png.exists():
-        print("\nGenerating icon.icns...")
-        iconset = Path("/tmp/icon.iconset")
-        iconset.mkdir(exist_ok=True)
-        sizes = [16, 32, 64, 128, 256, 512]
-        for s in sizes:
-            subprocess.run(["sips", "-z", str(s), str(s), str(icon_png),
-                          "--out", str(iconset / f"icon_{s}x{s}.png")],
-                         capture_output=True)
-        subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(icon_icns)],
-                      capture_output=True)
-        if icon_icns.exists():
-            print(f"Created {icon_icns}")
-
-    # Create .dmg
+    PyInstaller signs the bundle ad hoc (no Apple Developer ID). The app is
+    therefore not notarized: users clear the download quarantine once, see
+    MACOS.md.
+    """
     app_path = DIST_DIR / "FiberyTranscript.app"
-    if app_path.exists():
-        print("\nCreating DMG...")
-        dmg_path = DIST_DIR / "FiberyTranscript.dmg"
-        # Simple DMG creation using hdiutil
-        subprocess.run([
+    if not app_path.exists():
+        print(f"ERROR: {app_path} not found")
+        sys.exit(1)
+
+    result = subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app_path)])
+    if result.returncode != 0:
+        print("ERROR: the app bundle's code signature does not verify")
+        sys.exit(1)
+    print("Code signature verified")
+
+    # Stage the app next to an /Applications shortcut so the opened DMG shows
+    # the usual drag-to-install layout. ditto preserves signatures and links.
+    staging = BUILD_DIR / "output" / "dmg"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    subprocess.run(["ditto", str(app_path), str(staging / app_path.name)], check=True)
+    (staging / "Applications").symlink_to("/Applications")
+
+    dmg_path = DIST_DIR / f"FiberyTranscript-{_get_app_version()}-macOS.dmg"
+    print("\nCreating DMG...")
+    for _ in range(3):  # hdiutil sometimes fails with "Resource busy" on CI
+        result = subprocess.run([
             "hdiutil", "create",
             "-volname", "Fibery Transcript",
-            "-srcfolder", str(app_path),
+            "-srcfolder", str(staging),
             "-ov",
             "-format", "UDZO",
             str(dmg_path),
         ])
-        if dmg_path.exists():
-            size_mb = dmg_path.stat().st_size / (1024 * 1024)
-            print(f"DMG created: {dmg_path} ({size_mb:.1f} MB)")
+        if result.returncode == 0:
+            break
+        time.sleep(5)
     else:
-        print(f"WARNING: {app_path} not found, skipping DMG creation")
+        print("ERROR: hdiutil could not create the DMG")
+        sys.exit(1)
+    size_mb = dmg_path.stat().st_size / (1024 * 1024)
+    print(f"DMG created: {dmg_path} ({size_mb:.1f} MB)")
 
 
 def post_build_linux():

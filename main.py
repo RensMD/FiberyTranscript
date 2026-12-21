@@ -62,6 +62,17 @@ else:
     except Exception as e:
         _ffmpeg_error = str(e)
 
+# Frozen macOS builds embed a Python whose OpenSSL looks for CA certificates at
+# build-machine paths that do not exist on the user's Mac. Use the bundled
+# certifi store so plain urllib/ssl HTTPS calls can verify certificates.
+if getattr(sys, "frozen", False) and sys.platform == "darwin":
+    try:
+        import certifi
+
+        os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    except ImportError:
+        pass
+
 import logging
 
 if sys.platform == "win32":
@@ -81,6 +92,9 @@ from utils.webview_cache import refresh_main_webview_cache_if_needed
 
 
 def main():
+    if "--self-test" in sys.argv:
+        sys.exit(_self_test())
+
     # Initialize
     data_dir = get_data_dir()
     setup_logging(data_dir)
@@ -143,9 +157,12 @@ def main():
             tray_quit = getattr(app, "_tray_quit_requested", False)
             app._tray_quit_requested = False
 
-            # Minimize to tray instead of closing, unless shutting down or tray-quit
+            # Minimize to tray instead of closing, unless shutting down or tray-quit.
+            # Not on macOS: there is no tray icon there, and Cmd+Q/logout also
+            # arrive here, so hiding would strand the window and block quitting.
             if (
-                app.settings.minimize_to_tray_on_close
+                sys.platform != "darwin"
+                and app.settings.minimize_to_tray_on_close
                 and not app._is_shutting_down
                 and not tray_quit
             ):
@@ -170,6 +187,7 @@ def main():
 
         # Set up system tray (optional, in background)
         _setup_tray(app, window)
+        quit_observer = _install_macos_quit_hook(app)  # noqa: F841 - keep alive
 
         # Start webview event loop (blocks until window closes)
         logger.info("Starting UI...")
@@ -183,22 +201,113 @@ def main():
 
         logger.info("FiberyTranscript exiting.")
 
-        # Force-exit to avoid pythonnet finalizer crash on Windows.
-        # All cleanup has already run above; the .NET runtime's finalizer thread
-        # can race against Python interpreter teardown, causing a harmless but
-        # noisy NullReferenceException. os._exit() skips atexit handlers and
-        # finalizers, preventing the crash.
-        if sys.platform == "win32":
-            import os
-
+        # Force-exit once cleanup has run. Windows: the .NET runtime's finalizer
+        # thread can race against interpreter teardown and raise a noisy
+        # NullReferenceException. macOS: the Cocoa loop has stopped, so a
+        # leftover non-daemon thread would leave a frozen app in the Dock.
+        # os._exit() skips atexit handlers and finalizers.
+        if sys.platform in ("win32", "darwin"):
             instance_guard.release()
             os._exit(0)
     finally:
         instance_guard.release()
 
 
+def _install_macos_quit_hook(app):
+    """Run shutdown cleanup when macOS quits the app (Cmd+Q, Dock > Quit, logout).
+
+    On those paths NSApplication exits the process right after the quit is
+    approved, so the cleanup after start_webview() never runs. Returns the
+    observer token (keep a reference), or None off macOS.
+    """
+    if sys.platform != "darwin":
+        return None
+    try:
+        from AppKit import NSApplicationWillTerminateNotification
+        from Foundation import NSNotificationCenter
+    except ImportError:
+        return None
+
+    def _on_will_terminate(_notification):
+        try:
+            app.begin_shutdown()
+            app.stop_background_scanning()
+        except Exception:
+            logging.getLogger(__name__).exception("Shutdown on macOS quit failed")
+
+    return NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(
+        NSApplicationWillTerminateNotification, None, None, _on_will_terminate
+    )
+
+
+def _self_test() -> int:
+    """Check that a (packaged) build can load its native parts. Used by CI.
+
+    Prints one line per check and returns a process exit code.
+    """
+    import importlib
+    import subprocess
+
+    from utils.platform_utils import get_resource_path
+
+    def ffmpeg():
+        if not _ffmpeg_configured:
+            raise RuntimeError(_ffmpeg_error or "not configured")
+        out = subprocess.run(["ffmpeg", "-version"], capture_output=True, check=True, timeout=60)
+        return out.stdout.decode(errors="replace").splitlines()[0]
+
+    def audio():
+        import sounddevice as sd
+        import soundfile
+
+        devices = sd.query_devices()
+        return f"{sd.get_portaudio_version()[1]}; {len(devices)} devices; libsndfile {soundfile.__libsndfile_version__}"
+
+    def noise_suppression():
+        from audio.noise_suppressor import NoiseSuppressor
+
+        if not NoiseSuppressor(enabled=True).available:
+            raise RuntimeError("RNNoise failed to load")
+        return "RNNoise loaded"
+
+    def keystore():
+        import keyring
+
+        backend = keyring.get_keyring()
+        name = f"{type(backend).__module__}.{type(backend).__name__}"
+        if "fail" in name:
+            raise RuntimeError(f"no usable keyring backend ({name})")
+        return name
+
+    def ui_backend():
+        gui = {"win32": "winforms", "darwin": "cocoa"}.get(sys.platform, "gtk")
+        return importlib.import_module(f"webview.platforms.{gui}").__name__
+
+    def ui_assets():
+        path = get_resource_path("ui/static/index.html")
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        return str(path)
+
+    checks = [ffmpeg, audio, noise_suppression, keystore, ui_backend, ui_assets]
+    failed = 0
+    for check in checks:
+        try:
+            print(f"ok    {check.__name__}: {check()}", flush=True)
+        except Exception as e:
+            failed += 1
+            print(f"FAIL  {check.__name__}: {type(e).__name__}: {e}", flush=True)
+    print(f"{len(checks) - failed}/{len(checks)} checks passed", flush=True)
+    return 1 if failed else 0
+
+
 def _setup_tray(app, window):
     """Set up system tray icon."""
+    if sys.platform == "darwin":
+        # pystray needs to own the main thread on macOS, which pywebview's Cocoa
+        # loop already does. The Dock icon and app menu cover show/quit there.
+        logging.getLogger(__name__).info("System tray disabled on macOS")
+        return
     try:
         from ui.tray import SystemTray
 

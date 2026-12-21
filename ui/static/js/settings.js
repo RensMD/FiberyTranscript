@@ -102,6 +102,10 @@ class SettingsManager {
             const settings = await window.pywebview.api.get_settings();
             document.getElementById('autoStart').checked = settings.auto_start_on_boot || false;
             document.getElementById('minimizeToTray').checked = settings.minimize_to_tray_on_close || false;
+            // macOS has no tray icon; closing the window quits the app there.
+            if (/Mac/.test(navigator.platform || navigator.userAgent)) {
+                document.getElementById('minimizeToTray').closest('.setting-row').classList.add('hidden');
+            }
             this.saveRecordingsCheckbox.checked = settings.save_recordings !== false;
             document.getElementById('themeSelect').value = settings.theme || 'dark';
             document.body.setAttribute('data-theme', settings.theme || 'dark');

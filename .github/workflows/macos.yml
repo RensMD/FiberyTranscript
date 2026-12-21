@@ -1,0 +1,79 @@
+# Builds the macOS app (DMG) on a GitHub-hosted Mac and runs the tests there.
+# Run it from the Actions tab ("macOS" > Run workflow) or push a v* tag, then
+# download the DMG from the run's Artifacts section. See MACOS.md.
+#
+# Optional repository secrets (Settings > Secrets and variables > Actions):
+#   FIBERY_INSTANCE_URL     e.g. https://your-company.fibery.io
+#   FIBERY_COMPANY_CONTEXT  default company context for transcript cleanup
+# They are written to config/private_context.py for this build only. The DMG
+# then contains them, and artifacts of a public repository can be downloaded by
+# any signed-in GitHub user.
+
+name: macOS
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m pytest -q
+
+  build:
+    # Apple Silicon. Building on macOS 15 (not macos-latest) keeps the app
+    # running on macOS 15 and later: newer pyrnnoise wheels need macOS 26.
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+
+      - name: Add Fibery workspace settings
+        env:
+          FIBERY_INSTANCE_URL: ${{ secrets.FIBERY_INSTANCE_URL }}
+          FIBERY_COMPANY_CONTEXT: ${{ secrets.FIBERY_COMPANY_CONTEXT }}
+        run: |
+          if [ -z "$FIBERY_INSTANCE_URL" ]; then
+            echo "::warning::FIBERY_INSTANCE_URL secret is not set; the app will use a placeholder Fibery workspace URL."
+            exit 0
+          fi
+          python - <<'EOF'
+          import os
+          with open("config/private_context.py", "w", encoding="utf-8") as f:
+              f.write(f"FIBERY_INSTANCE_URL = {os.environ['FIBERY_INSTANCE_URL'].strip()!r}\n")
+              f.write(f"DEFAULT_COMPANY_CONTEXT = {os.environ.get('FIBERY_COMPANY_CONTEXT', '')!r}\n")
+          EOF
+
+      - run: python build/build.py --no-bump
+
+      - name: Self-test the app bundle
+        run: dist/FiberyTranscript.app/Contents/MacOS/FiberyTranscript --self-test
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/FiberyTranscript-*-macOS.dmg
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
